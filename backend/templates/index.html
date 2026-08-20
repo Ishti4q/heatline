@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Heatline — Site Safety Bulletin</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <div class="sheet">
+    <header class="masthead">
+      <div class="masthead-left">
+        <div class="signal-dot"></div>
+        <div>
+          <h1>Heatline</h1>
+          <p class="tagline">Heat-safe scheduling, built on real exposure data</p>
+        </div>
+      </div>
+      <div class="masthead-right">
+        <span class="badge">OSHA-referenced</span>
+      </div>
+    </header>
+
+    <form id="permit-form" class="permit-form" onsubmit="handleSubmit(event)">
+      <div class="form-title">
+        <span class="eyebrow">Work Order</span>
+        <h2>Request a site safety assessment</h2>
+      </div>
+
+      <div class="grid">
+        <label>
+          Site name
+          <input type="text" name="site_name" value="Downtown Construction Site" required>
+        </label>
+        <label>
+          Work date
+          <input type="date" name="work_date" value="2024-07-15" required>
+        </label>
+        <label class="span-2">
+          Site address or location
+          <input type="text" id="address-input" name="address"
+                 value="1 E Washington St, Phoenix, AZ" placeholder="e.g. 123 Main St, Phoenix, AZ" required>
+        </label>
+        <label>
+          Crew size
+          <input type="number" name="crew_size" value="8" min="1" required>
+        </label>
+        <label>
+          Work type
+          <input type="text" name="work_type" value="heavy manual labor (concrete, framing)" required>
+        </label>
+        <label>
+          Shift start (hour, 24h)
+          <input type="number" name="start_hour" value="7" min="0" max="23" required>
+        </label>
+        <label>
+          Shift end (hour, 24h)
+          <input type="number" name="end_hour" value="16" min="1" max="24" required>
+        </label>
+      </div>
+
+      <button type="submit" class="submit-btn">Generate assessment</button>
+    </form>
+
+    <div id="loading-view" class="loading-view hidden">
+      <div class="spinner"></div>
+      <div class="tip-card">
+        <p id="tip-text" class="tip-text"></p>
+        <button type="button" class="tip-btn" onclick="nextTip()">Next &rarr;</button>
+      </div>
+    </div>
+
+    <div id="result-view" class="hidden"></div>
+  </div>
+
+<script>
+const TIPS = [
+  "OSHA's heat illness prevention rule centers on water, rest, and shade \u2014 the three basics that prevent most heat-related incidents.",
+  "Heat acclimatization takes 7-14 days. New or returning workers need a gradual ramp-up in hot conditions, not a full workload on day one.",
+  "Thirst is a lagging indicator. By the time you feel thirsty, you're already mildly dehydrated \u2014 scheduled water breaks matter more than waiting until crews ask.",
+  "Dark urine, dizziness, and stopping sweating are red flags for heat exhaustion progressing to heat stroke \u2014 treat them as an immediate-stop signal, not a warning to monitor.",
+  "Wet-bulb temperature matters more than air temperature for safety \u2014 it accounts for humidity's effect on the body's ability to cool itself through sweat.",
+  "The 'buddy system' catches heat illness early \u2014 symptoms like confusion often aren't self-recognized by the affected worker.",
+  "Radiant heat from surfaces like asphalt or metal can push the felt temperature well above the air temperature reading \u2014 shade location matters, not just shade existence.",
+  "OSHA's general duty clause already requires employers to protect workers from recognized hazards, including heat \u2014 even without a federal heat-specific standard in every state.",
+  "Early morning and late afternoon shifts aren't just more comfortable \u2014 they measurably reduce cumulative heat exposure across a workday.",
+  "Cooling vests and misting fans lower perceived exertion, which can meaningfully extend safe working windows during moderate heat.",
+  "Heat-related deaths among workers over 65 rose roughly 85% between the early 2000s and early 2020s \u2014 age is a real risk multiplier, not just a comfort factor.",
+  "A 10-minute rest break in the shade can lower core body temperature more effectively than pushing through and resting longer later.",
+  "Loose-fitting, light-colored clothing reflects more radiant heat than tight, dark fabric \u2014 uniform choice is a real safety lever, not just comfort.",
+  "Alcohol and some medications (including common blood pressure drugs) impair the body's heat response \u2014 worth factoring into who's most at risk on a given day.",
+  "Humidity above roughly 75% sharply reduces how effectively sweat can evaporate, even if the air temperature itself isn't extreme.",
+  "Construction and agriculture account for a disproportionate share of occupational heat deaths \u2014 largely due to sustained outdoor exertion, not just ambient temperature.",
+  "A worker who stops sweating in extreme heat is not 'doing better' \u2014 it's often a sign the body's cooling system has started to fail.",
+  "Shade structures lower surrounding air temperature only slightly \u2014 their main benefit is blocking direct radiant heat, which matters more for perceived exertion.",
+  "Electrolyte loss from sweating isn't fully replaced by water alone \u2014 extended heat exposure can call for electrolyte replacement, not just hydration.",
+  "Night-time low temperatures that stay elevated prevent the body from recovering overnight \u2014 consecutive hot days compound risk more than any single hot day.",
+  "Heat index and apparent temperature aren't the same as air temperature \u2014 a 90\u00b0F day with high humidity can feel and behave like a 100\u00b0F+ day physiologically.",
+  "Pre-shift hydration matters as much as during-shift \u2014 starting a hot shift already dehydrated shortens the safe working window significantly.",
+  "Heat stress accumulates across a shift \u2014 a worker can be fine at hour 2 and at real risk by hour 6 under identical conditions.",
+  "Reflective or white roofing and paving can lower a site's local surface temperature by several degrees \u2014 a design lever, not just an operational one.",
+  "OSHA inspectors increasingly cite the general duty clause specifically for heat \u2014 documentation of a heat safety plan is a real liability consideration.",
+  "Workers new to a role or returning from time off lose heat acclimatization within about a week \u2014 vacations and new hires both reset the clock.",
+  "A wet-bulb globe temperature (WBGT) reading combines temperature, humidity, wind, and sun angle \u2014 it's a more complete safety signal than temperature alone.",
+  "Scheduled breaks, even when no one feels they need one yet, prevent the accumulation of heat strain that individual judgment often misses.",
+  "Cooling down quickly with ice water immersion is the fastest, safest treatment for confirmed heat stroke \u2014 contrary to some old advice about gradual cooling.",
+  "Most heat-related workplace deaths are preventable with basic water/rest/shade protocols \u2014 the gap is usually in consistent scheduling, not awareness.",
+];
+
+let tipIndex = 0;
+let resultData = null;
+
+function showTip(i, animate) {
+  const el = document.getElementById("tip-text");
+  if (animate) {
+    el.classList.add("tip-out");
+    setTimeout(() => {
+      el.textContent = TIPS[i];
+      el.classList.remove("tip-out");
+      el.classList.add("tip-in");
+      setTimeout(() => el.classList.remove("tip-in"), 320);
+    }, 220);
+  } else {
+    el.textContent = TIPS[i];
+  }
+}
+
+function nextTip() {
+  tipIndex = (tipIndex + 1) % TIPS.length;
+  showTip(tipIndex, true);
+}
+
+function renderResult(data) {
+  const toolLog = data.tool_call_log.map((call, i) => `
+    <div class="log-row ${call.deduped ? 'deduped' : ''}">
+      <span class="log-index">${i + 1}</span>
+      <span class="log-tool">${call.tool}</span>
+      <span class="log-args">${JSON.stringify(call.args)}</span>
+      ${call.deduped ? '<span class="log-badge">cached, no re-fetch</span>' : ''}
+    </div>
+  `).join("");
+
+  document.getElementById("result-view").innerHTML = `
+    <section class="ticket">
+      <div class="ticket-header">
+        <span class="eyebrow">Site Safety Bulletin</span>
+        <h2 id="report-title">${data.site_name}</h2>
+        <p class="ticket-meta">${data.work_date} &middot; ${data.crew_size} crew &middot; ${data.work_type}${data.resolved_location ? ' &middot; ' + data.resolved_location : ''}</p>
+      </div>
+      <div class="agent-log-section">
+        <span class="eyebrow">Agent decision log</span>
+        <div class="agent-log" id="agent-log">${toolLog}</div>
+      </div>
+      <div class="memo-section">
+        <span class="eyebrow">Field memo &mdash; AI-generated</span>
+        <div class="memo-body" id="memo-body">${data.ai_report_html}</div>
+      </div>
+
+      <div class="chat-section">
+        <span class="eyebrow">Discuss with the agent</span>
+        <p class="whatif-hint">Push back, ask questions, or add constraints. When you're satisfied, regenerate the final report below.</p>
+        <div id="chat-thread" class="chat-thread"></div>
+        <div class="whatif-input-row">
+          <input type="text" id="whatif-input" placeholder="e.g. we only have 4 workers today and need to finish by 11am" onkeydown="if(event.key==='Enter'){submitWhatIf();}" />
+          <button type="button" class="tip-btn" onclick="submitWhatIf()">Ask agent</button>
+        </div>
+        <div id="whatif-loading" class="whatif-loading hidden">
+          <div class="spinner small"></div>
+          <span>Agent is thinking...</span>
+        </div>
+      </div>
+
+      <div class="regenerate-section">
+        <button type="button" class="submit-btn regenerate-btn" onclick="regenerateReport()">
+          Regenerate Final Report
+        </button>
+        <p class="whatif-hint">Consolidates the whole conversation into one final, printable bulletin.</p>
+        <div id="regen-loading" class="whatif-loading hidden">
+          <div class="spinner small"></div>
+          <span>Synthesizing final report...</span>
+        </div>
+      </div>
+
+      <a href="/" class="submit-btn secondary">New assessment</a>
+    </section>
+  `;
+}
+
+function showResultNow() {
+  if (!resultData) return;
+  renderResult(resultData);
+  document.getElementById("loading-view").classList.add("hidden");
+  document.getElementById("result-view").classList.remove("hidden");
+}
+
+function appendChatBubble(role, html) {
+  const thread = document.getElementById("chat-thread");
+  const bubble = document.createElement("div");
+  bubble.className = `chat-bubble chat-${role}`;
+  bubble.innerHTML = html;
+  thread.appendChild(bubble);
+  thread.scrollTop = thread.scrollHeight;
+}
+
+function appendToolLog(newCalls) {
+  const logEl = document.getElementById("agent-log");
+  if (!logEl || !newCalls.length) return;
+  const startIndex = logEl.children.length;
+  const html = newCalls.map((call, i) => `
+    <div class="log-row ${call.deduped ? 'deduped' : ''} log-new">
+      <span class="log-index">${startIndex + i + 1}</span>
+      <span class="log-tool">${call.tool}</span>
+      <span class="log-args">${JSON.stringify(call.args)}</span>
+      ${call.deduped ? '<span class="log-badge">cached, no re-fetch</span>' : ''}
+    </div>
+  `).join("");
+  logEl.insertAdjacentHTML("beforeend", html);
+}
+
+async function submitWhatIf() {
+  const input = document.getElementById("whatif-input");
+  const message = input.value.trim();
+  if (!message || !resultData) return;
+
+  appendChatBubble("user", `<p>${message.replace(/</g, "&lt;")}</p>`);
+  input.value = "";
+
+  const loadingEl = document.getElementById("whatif-loading");
+  loadingEl.classList.remove("hidden");
+  input.disabled = true;
+
+  try {
+    const resp = await fetch("/api/whatif", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        session_id: resultData.session_id,
+        message: message,
+        latitude: resultData.latitude,
+        longitude: resultData.longitude,
+      }),
+    }).then(r => r.json());
+
+    loadingEl.classList.add("hidden");
+    input.disabled = false;
+
+    if (resp.error) {
+      appendChatBubble("agent", `<p class="error-text">${resp.error}</p>`);
+      return;
+    }
+
+    appendChatBubble("agent", resp.reply_html);
+    appendToolLog(resp.tool_call_log || []);
+  } catch (err) {
+    loadingEl.classList.add("hidden");
+    input.disabled = false;
+    appendChatBubble("agent", `<p class="error-text">Something went wrong. Please try again.</p>`);
+  }
+}
+
+async function regenerateReport() {
+  if (!resultData) return;
+  const loadingEl = document.getElementById("regen-loading");
+  loadingEl.classList.remove("hidden");
+
+  try {
+    const resp = await fetch("/api/regenerate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        session_id: resultData.session_id,
+        latitude: resultData.latitude,
+        longitude: resultData.longitude,
+      }),
+    }).then(r => r.json());
+
+    loadingEl.classList.add("hidden");
+
+    if (resp.error) {
+      alert(resp.error);
+      return;
+    }
+
+    const memoBody = document.getElementById("memo-body");
+    memoBody.innerHTML = resp.ai_report_html;
+    memoBody.classList.add("memo-flash");
+    setTimeout(() => memoBody.classList.remove("memo-flash"), 900);
+    appendToolLog(resp.tool_call_log || []);
+
+    // The original crew size / work type in the header can go stale if the
+    // conversation changed them -- since we don't parse the AI's markdown to
+    // extract updated numbers, just point to the memo instead of showing a
+    // now-possibly-wrong figure.
+    const metaEl = document.querySelector(".ticket-meta");
+    if (metaEl) {
+      metaEl.innerHTML = `${resultData.work_date} &middot; ${resultData.resolved_location || ''} `
+        + `<span class="meta-updated-note">&middot; finalized after discussion \u2014 see field memo for current crew size and scope</span>`;
+    }
+
+    memoBody.scrollIntoView({ behavior: "smooth", block: "center" });
+  } catch (err) {
+    loadingEl.classList.add("hidden");
+    alert("Something went wrong regenerating the report. Please try again.");
+  }
+}
+
+async function handleSubmit(e) {
+  e.preventDefault();
+  const form = document.getElementById("permit-form");
+  const formData = new FormData(form);
+  const payload = Object.fromEntries(formData.entries());
+
+  form.classList.add("hidden");
+  document.getElementById("loading-view").classList.remove("hidden");
+  tipIndex = Math.floor(Math.random() * TIPS.length);
+  showTip(tipIndex, false);
+
+  try {
+    const geoResp = await fetch("/api/geocode", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ address: payload.address }),
+    }).then(r => r.json());
+
+    if (geoResp.error) {
+      document.getElementById("loading-view").innerHTML =
+        `<p class="error-text">${geoResp.error}</p>
+         <a href="/" class="submit-btn secondary">Back</a>`;
+      return;
+    }
+
+    payload.latitude = geoResp.latitude;
+    payload.longitude = geoResp.longitude;
+
+    const reportResp = await fetch("/api/report", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }).then(r => r.json());
+
+    if (reportResp.error) {
+      document.getElementById("loading-view").innerHTML =
+        `<p class="error-text">${reportResp.error}</p>
+         <a href="/" class="submit-btn secondary">Back</a>`;
+      return;
+    }
+
+    reportResp.resolved_location = geoResp.display_name;
+    resultData = reportResp;
+    showResultNow();
+  } catch (err) {
+    document.getElementById("loading-view").innerHTML =
+      `<p class="error-text">Something went wrong — please check your connection and try again.</p>
+       <a href="/" class="submit-btn secondary">Back</a>`;
+  }
+}
+</script>
+</body>
+</html>
