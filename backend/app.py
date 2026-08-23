@@ -5,8 +5,11 @@ Flask web frontend for Heatline. Wired to the real agentic loop (agent.py)
 -- the AI decides which FortyGuard tools to call, not us. Includes address
 geocoding, input validation, error handling, a natural chat thread where the
 supervisor can push back, ask for a regenerated report, or ask for a PDF --
-all detected from plain language, no separate buttons needed for those
-actions -- plus a compact PDF download link.
+all detected from plain language. If a message ALSO contains a new
+constraint alongside a regenerate/PDF request (e.g. "generate the pdf but
+use 5 workers instead"), the constraint is applied via a real chat turn
+FIRST, then the report is regenerated from that updated context -- never
+regenerated from stale data.
 """
 
 from flask import Flask, render_template, request, Response
@@ -30,6 +33,19 @@ _report_html_store = {}
 REGENERATE_KEYWORDS = ["regenerate", "final report", "update the report",
                         "finalize", "finalise", "consolidate"]
 PDF_KEYWORDS = ["pdf", "download"]
+
+# Pure trigger phrases that carry no new information of their own -- if the
+# message is basically JUST one of these (plus filler words), there's
+# nothing new to apply via a chat turn first, so we can regenerate directly.
+PURE_TRIGGER_PHRASES = [
+    "generate the pdf", "generate a pdf", "generate pdf", "make the pdf",
+    "make a pdf", "download the pdf", "download pdf", "pdf please", "pdf",
+    "regenerate", "regenerate the report", "regenerate final report",
+    "update the report", "finalize the report", "finalise the report",
+    "consolidate the report", "generate the report", "lets generate that report",
+    "let's generate that report", "generate that report", "ok generate the pdf",
+    "ok generate this pdf then", "generate this pdf", "generate the reports pdf",
+]
 
 
 @app.route("/")
@@ -176,9 +192,19 @@ def api_report():
     }
 
 
+def _is_pure_trigger(text_lower: str) -> bool:
+    """True if the message is basically JUST a regenerate/PDF trigger phrase
+    with no additional new instruction -- safe to regenerate directly. If
+    the message contains extra content beyond a known trigger phrase, we
+    treat it as carrying a new constraint that must be applied first."""
+    stripped = text_lower.strip().strip(".!").strip()
+    return stripped in PURE_TRIGGER_PHRASES
+
+
 def _regenerate_and_store(session_id, latitude, longitude, client):
-    """Shared helper: regenerates the final report and updates the PDF
-    store. Used both by explicit regenerate requests detected in chat."""
+    """Regenerates the final report from the CURRENT stored conversation
+    and updates the PDF store. Assumes any new constraints have already
+    been applied to the stored conversation before this is called."""
     prior_messages = _conversation_store[session_id]
     result = synthesize_final_report(
         messages=prior_messages, latitude=latitude, longitude=longitude, client=client,
@@ -191,8 +217,6 @@ def _regenerate_and_store(session_id, latitude, longitude, client):
     if session_id in _report_html_store:
         _report_html_store[session_id]["html"] = ai_report_html
 
-    # Record that a regeneration happened, so future chat turns have that
-    # context, without spending an extra LLM call just for bookkeeping.
     _conversation_store[session_id] = prior_messages + [
         {"role": "user", "content": "[System note: user requested the final report be "
                                      "regenerated/updated at this point.]"},
@@ -204,9 +228,18 @@ def _regenerate_and_store(session_id, latitude, longitude, client):
 
 @app.route("/api/whatif", methods=["POST"])
 def api_whatif():
-    """A chat turn. Detects natural-language requests to regenerate the
-    final report and/or prepare a PDF, without needing separate buttons for
-    those actions -- otherwise behaves as a normal conversational reply."""
+    """
+    A chat turn. Detects natural-language requests to regenerate the final
+    report and/or prepare a PDF, without needing separate buttons.
+
+    Critically: if the message is a PURE trigger ("generate the pdf" with
+    nothing else new), we regenerate directly from existing context. If the
+    message ALSO contains a new constraint ("generate the pdf but use 5
+    workers instead"), we first run it through continue_agent() as a real
+    chat turn so the constraint is actually applied and stored, THEN
+    regenerate from that updated conversation -- never regenerate from
+    stale data.
+    """
     data = request.get_json(silent=True)
     if not data:
         return {"error": "No data received."}, 400
@@ -230,8 +263,10 @@ def api_whatif():
     text_lower = follow_up.lower()
     wants_pdf = any(kw in text_lower for kw in PDF_KEYWORDS)
     wants_regenerate = wants_pdf or any(kw in text_lower for kw in REGENERATE_KEYWORDS)
+    pure_trigger = _is_pure_trigger(text_lower)
 
-    if wants_regenerate:
+    if wants_regenerate and pure_trigger:
+        # Nothing new to apply -- regenerate directly from existing context.
         try:
             ai_report_html, tool_call_log = _regenerate_and_store(
                 session_id, float(latitude), float(longitude), client,
@@ -255,6 +290,55 @@ def api_whatif():
             "updated_report_html": ai_report_html,
         }
 
+    if wants_regenerate and not pure_trigger:
+        # The message carries a NEW constraint alongside the trigger word
+        # (e.g. "generate the pdf but use 5 workers instead"). Apply the
+        # constraint as a real chat turn first, so it's actually reflected
+        # in stored conversation state, THEN regenerate from that.
+        prior_messages = _conversation_store[session_id]
+        try:
+            chat_result = continue_agent(
+                messages=prior_messages, follow_up_text=follow_up,
+                latitude=float(latitude), longitude=float(longitude), client=client,
+            )
+        except Exception as e:
+            app.logger.error(f"Chat turn (with embedded regenerate request) failed: {e}")
+            if "429" in str(e):
+                return {"error": "The AI provider is temporarily rate-limited "
+                                  "(too many requests in a short time). Wait "
+                                  "20-30 seconds and try again."}, 429
+            return {"error": "Couldn't process that message. Please try rephrasing."}, 502
+
+        _conversation_store[session_id] = chat_result["messages"]
+
+        try:
+            ai_report_html, tool_call_log = _regenerate_and_store(
+                session_id, float(latitude), float(longitude), client,
+            )
+        except Exception as e:
+            app.logger.error(f"Regeneration after applying constraint failed: {e}")
+            if "429" in str(e):
+                return {"error": "The AI provider is temporarily rate-limited "
+                                  "(too many requests in a short time). Your "
+                                  "constraint was noted -- wait 20-30 seconds "
+                                  "and ask to regenerate again."}, 429
+            return {"error": "Couldn't regenerate the report after applying your "
+                              "new constraint. Please try again."}, 502
+
+        combined_tool_log = chat_result.get("tool_call_log", []) + tool_call_log
+
+        reply_text = "Got it -- I've applied that and updated the final report below."
+        if wants_pdf:
+            reply_text += (f' <a href="/api/export-pdf/{session_id}" target="_blank" '
+                            f'class="chat-pdf-link">Download the updated PDF &darr;</a>')
+
+        return {
+            "reply_html": f"<p>{reply_text}</p>",
+            "tool_call_log": combined_tool_log,
+            "updated_report_html": ai_report_html,
+        }
+
+    # Normal conversational turn -- no regenerate/PDF intent detected.
     prior_messages = _conversation_store[session_id]
     try:
         result = continue_agent(
@@ -284,11 +368,6 @@ def api_whatif():
 
 
 def _sanitize_for_pdf(text: str) -> str:
-    """xhtml2pdf's base font can't render most non-ASCII punctuation --
-    they show as black squares. First swap common ones for clean ASCII
-    equivalents, then catch anything else that slips through. Also strips
-    a couple of content patterns the AI sometimes adds despite being told
-    not to (duplicate title/header, invented signature blocks)."""
     replacements = {
         "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "--",
         "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
@@ -303,29 +382,6 @@ def _sanitize_for_pdf(text: str) -> str:
     return text
 
 
-def _strip_redundant_content(html: str) -> str:
-    """Removes patterns the AI sometimes adds despite prompt instructions:
-    a duplicate HEATLINE title/header line near the top, and a 'Prepared
-    by' / signature block near the bottom."""
-    import re
-    # Strip a leading paragraph/heading that just re-states "HEATLINE" +
-    # site name + date, if present as the very first block of content.
-    html = re.sub(
-        r'^\s*<(h[1-4]|p)[^>]*>\s*HEATLINE[^<]*</\1>\s*',
-        '', html, count=1, flags=re.IGNORECASE,
-    )
-    html = re.sub(
-        r'^\s*<p>\s*<em>[^<]*Downtown[^<]*-\s*\d{4}-\d{2}-\d{2}[^<]*</em>\s*</p>\s*',
-        '', html, count=1, flags=re.IGNORECASE,
-    )
-    # Strip a trailing "Prepared by ... Date: ..." block, if present.
-    html = re.sub(
-        r'<p>\s*<strong>\s*Prepared by\s*:.*?</p>\s*(<p>\s*<strong>\s*Date\s*:.*?</p>\s*)?',
-        '', html, flags=re.IGNORECASE | re.DOTALL,
-    )
-    return html
-
-
 @app.route("/api/export-pdf/<session_id>", methods=["GET"])
 def api_export_pdf(session_id):
     entry = _report_html_store.get(session_id)
@@ -333,7 +389,7 @@ def api_export_pdf(session_id):
         return {"error": "No report found for this session. Please generate a "
                           "new assessment first."}, 404
 
-    safe_html = _sanitize_for_pdf(_strip_redundant_content(entry["html"]))
+    safe_html = _sanitize_for_pdf(entry["html"])
     safe_site_name = _sanitize_for_pdf(entry["site_name"])
     safe_location = _sanitize_for_pdf(entry.get("location", ""))
 
