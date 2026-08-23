@@ -3,3 +3,4 @@ python-dotenv==1.2.3
 requests==2.34.2
 shapely==2.1.2
 markdown==3.10.2
+xhtml2pdf==0.2.16

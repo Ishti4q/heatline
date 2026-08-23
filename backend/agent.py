@@ -73,9 +73,21 @@ Format:
 
 4. Cost/ROI math, in this exact order, with no revisions once stated:
    a. State the wage assumption once (e.g. "$30/hour/worker")
-   b. Compute the cost of the UNSAFE option: the full planned shift worked with no \
-schedule change (baseline wage cost + productivity loss for unsafe hours, 2.5% per \
-°C above 20°C, capped at 100%)
+   b. Compute the cost of the UNSAFE option: baseline wage cost (all planned hours \
+× crew × wage) PLUS productivity loss for unsafe hours ONLY, calculated correctly as \
+follows -- this is a hard rule, not a suggestion:
+      - For EACH unsafe hour separately: hourly_crew_wage = wage_rate × crew_size. \
+loss_fraction_this_hour = min(1.0, (temp - 20) × 0.025) -- this fraction can NEVER \
+exceed 1.0 (100%) for a single hour, by definition of "capped at 100%".
+      - dollar_loss_this_hour = hourly_crew_wage × loss_fraction_this_hour
+      - Total productivity loss = SUM of dollar_loss_this_hour across all unsafe hours \
+(sum the DOLLAR amounts, never sum the percentages/fractions first and then multiply \
+by the whole shift's wages -- that produces an impossible result larger than the total \
+wages paid, which is a serious error).
+      - Sanity check before finalizing: total productivity loss must be LESS than the \
+baseline wage cost for the unsafe hours alone (it is a fraction of wages lost, not a \
+multiple of them). If your number fails this check, you made a calculation error --
+redo it per-hour.
    c. Compute the cost of the SAFE, RECOMMENDED option: wages actually paid under your \
 recommended schedule (e.g. fewer hours worked, or full hours if mitigation makes them \
 safe) -- use ONLY numbers you can actually compute from wage rate, crew size, and hours \
@@ -103,7 +115,20 @@ never write conditional cost language like "if it costs less than $X."
 When responding to a follow-up message in an ongoing conversation, you may keep your \
 reply focused and conversational (you don't need to repeat the full hour-by-hour table \
 in every chat reply) -- but the hour-by-hour table IS required again whenever you \
-produce a full report (the initial assessment, or any regenerated final report)."""
+produce a full report (the initial assessment, or any regenerated final report).
+
+You are a heat-safety agent, not just a calculator -- when a proposed change would \
+introduce a real operational or physical safety risk BEYOND heat exposure, add a brief, \
+specific warning alongside your answer (do not refuse or lecture, just flag it clearly). \
+Examples of when this applies: a crew size too small for the task type to be done \
+safely (e.g. heavy lifting, framing, or concrete work generally needs at least two \
+people for spotting, lifting, and emergency response -- a single-person crew is a real \
+risk independent of temperature); a schedule so compressed it doesn't allow realistic \
+setup/cleanup or rest time; removing so much crew or time that the task likely can't be \
+completed safely or at all; or any other clear, common-sense operational hazard raised \
+by the specific numbers in front of you. Only add a warning when something in THIS \
+specific situation actually warrants it -- do not attach a generic safety disclaimer to \
+every answer regardless of relevance."""
 
 
 SYNTHESIS_SYSTEM_PROMPT = """You are Heatline, finalizing a site safety bulletin after a \
@@ -132,17 +157,41 @@ shift, one row each. Never summarize multiple hours into one line. Format:
 
 3. A specific, final schedule recommendation
 
-4. Cost/ROI math: wage assumption stated once, cost of the unsafe full-shift option, \
-cost of the safe recommended option (computed ONLY from wage rate, crew size, and hours \
--- never an assumed or invented price for equipment/mitigation with no known cost), and \
-ONE final unconditional net number (no "if it costs less than $X" language)
+4. Cost/ROI math: wage assumption stated once, cost of the unsafe full-shift option \
+(computed per-hour: for each unsafe hour, hourly_crew_wage × min(1.0, (temp-20)×0.025), \
+then SUM those dollar amounts -- never sum percentages first and multiply by the whole \
+shift's wages, since that can exceed the total wages paid, which is impossible and \
+wrong), cost of the safe recommended option (computed ONLY from wage rate, crew size, \
+and hours -- never an assumed or invented price for equipment/mitigation with no known \
+cost), and ONE final unconditional net number (no "if it costs less than $X" language). \
+Sanity check: total productivity loss must always be less than the wage cost for the \
+unsafe hours alone -- if not, recompute per-hour.
 
 5. A brief note if anything from the conversation is still unresolved or was explicitly \
 rejected as unsafe
 
-Every safety claim must trace back to real data already established in the \
-conversation -- do not invent new numbers. This is the document a supervisor will \
-print and act on, so it needs to stand alone without the conversation attached."""
+If the supervisor pushes back with a new constraint (e.g. a hard deadline, a smaller \
+crew, an unmovable task), re-reason around it honestly. Do not just agree to make them \
+happy -- if the constraint genuinely can't be met safely, say so plainly and offer the \
+safest available compromise (e.g. rotating crews, added cooling equipment, accepting a \
+bounded, disclosed risk). Reuse the site data already in this conversation rather than \
+re-fetching it, unless the new constraint changes the date, location, or work window in \
+a way that requires fresh data. If you recommend equipment or mitigation whose cost you \
+don't know, keep that recommendation qualitative and out of the dollar math entirely --
+never write conditional cost language like "if it costs less than $X."
+
+You are a heat-safety agent, not just a calculator -- when a proposed change would \
+introduce a real operational or physical safety risk BEYOND heat exposure, add a brief, \
+specific warning alongside your answer (do not refuse or lecture, just flag it clearly). \
+Examples of when this applies: a crew size too small for the task type to be done \
+safely (e.g. heavy lifting, framing, or concrete work generally needs at least two \
+people for spotting, lifting, and emergency response -- a single-person crew is a real \
+risk independent of temperature); a schedule so compressed it doesn't allow realistic \
+setup/cleanup or rest time; removing so much crew or time that the task likely can't be \
+completed safely or at all; or any other clear, common-sense operational hazard raised \
+by the specific numbers in front of you. Only add a warning when something in THIS \
+specific situation actually warrants it -- do not attach a generic safety disclaimer to \
+every answer regardless of relevance."""
 
 
 def _call_groq(messages: list, tools: list = None) -> dict:
@@ -394,3 +443,96 @@ def synthesize_final_report(messages: list, latitude: float, longitude: float,
         "tool_call_log": result["tool_call_log"],
         "messages": messages,
     }
+
+
+# ── Portfolio monitoring (Track 6's "monitoring agent" pattern) ────────────
+# Sweeps multiple sites efficiently: direct tool calls per site (fast, no
+# per-site LLM reasoning loop), then ONE synthesis call to rank by risk and
+# write a portfolio-level summary. This matches the track's own described
+# example: "a monitoring agent that sweeps current-day conditions across a
+# portfolio of U.S. sites... and fires alerts... when a location crosses a
+# heat threshold."
+
+PORTFOLIO_SYSTEM_PROMPT = """You are Heatline's portfolio monitoring agent. You will \
+be given real temperature/exposure data already fetched for several outdoor work sites. \
+Your job:
+
+1. Rank the sites from HIGHEST to LOWEST heat risk today, using exceedance hours and \
+peak temperature as your primary signals (not just peak temperature alone -- duration \
+matters more at site scale, per published heat-safety guidance).
+2. Write ONE short portfolio-level alert (aim for 2 to 4 sentences, but do not write \
+the word count or any meta-instruction in your output) that a supervisor overseeing \
+all these sites could read in 10 seconds -- name which sites need attention today and \
+why, using the real numbers given. Do not include a heading like "Portfolio-level alert" \
+with instructions in parentheses -- just write the alert text directly.
+3. For each site, give a one-line verdict using these EXACT thresholds (do not use your \
+own judgment for the cutoffs): ELEVATED RISK if exceedance is 20% or more of the window; \
+MONITOR if exceedance is 5% to under 20%; SAFE if exceedance is under 5%. Cite the \
+specific number that drove that call (e.g. "ELEVATED RISK -- 23.6% of window, 39.7h \
+above OSHA threshold, persistence 7h").
+
+Never invent numbers. Use only the data provided for each site."""
+
+
+def run_portfolio_sweep(sites: list, client, window_start: str, window_end: str) -> dict:
+    """
+    sites: list of dicts, each {"name": str, "latitude": float, "longitude": float,
+                                 "work_date": str}
+    Returns per-site risk data plus one AI-written portfolio summary.
+    """
+    from heat_reasoning import OSHA_HIGH_C
+
+    site_results = []
+    for site in sites:
+        try:
+            fg_tools = FortyGuardTools(client, site["latitude"], site["longitude"])
+            snapshot = fg_tools.get_daily_temperature_snapshot(site["work_date"])
+            exposure = fg_tools.get_exposure_duration(window_start, window_end, OSHA_HIGH_C)
+
+            exceedance = exposure.get("exceedance_hours")
+            persistence = exposure.get("persistence_hours")
+            window_hours = exposure.get("window_hours") or 1
+            exceedance_pct = (100.0 * exceedance / window_hours) if exceedance else 0
+
+            site_results.append({
+                "name": site["name"],
+                "work_date": site["work_date"],
+                "peak_c": snapshot.get("site_peak_c"),
+                "mean_c": snapshot.get("site_mean_c"),
+                "exceedance_hours": exceedance,
+                "exceedance_pct": round(exceedance_pct, 1),
+                "persistence_hours": persistence,
+                "error": None,
+            })
+        except Exception as e:
+            site_results.append({
+                "name": site["name"], "work_date": site.get("work_date"),
+                "peak_c": None, "mean_c": None, "exceedance_hours": None,
+                "exceedance_pct": None, "persistence_hours": None,
+                "error": str(e),
+            })
+
+    # Sort by exceedance hours (primary risk signal), highest first. Sites
+    # with errors sort last.
+    site_results.sort(
+        key=lambda s: (s["exceedance_hours"] is None, -(s["exceedance_hours"] or 0))
+    )
+
+    data_summary = "\n".join(
+        f"- {s['name']} ({s['work_date']}): peak {s['peak_c']}°C, mean {s['mean_c']}°C, "
+        f"exceedance {s['exceedance_hours']}h ({s['exceedance_pct']}% of window), "
+        f"persistence {s['persistence_hours']}h"
+        if not s["error"] else f"- {s['name']}: DATA UNAVAILABLE ({s['error']})"
+        for s in site_results
+    )
+
+    messages = [
+        {"role": "system", "content": PORTFOLIO_SYSTEM_PROMPT},
+        {"role": "user", "content": f"Portfolio sites and their measured data:\n\n"
+                                     f"{data_summary}\n\nProduce the ranked summary now."},
+    ]
+
+    result = _call_groq(messages)
+    summary_text = result["choices"][0]["message"]["content"]
+
+    return {"sites": site_results, "summary_text": summary_text}

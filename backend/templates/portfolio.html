@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Heatline — Portfolio Monitor</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <div class="sheet">
+    <header class="masthead">
+      <div class="masthead-left">
+        <div class="signal-dot"></div>
+        <div>
+          <h1>Heatline</h1>
+          <p class="tagline">Portfolio heat monitor &mdash; multiple sites, one sweep</p>
+        </div>
+      </div>
+      <div class="masthead-right">
+        <a href="/" target="_blank" class="badge" style="text-decoration:none;">Single Site &rarr;</a>
+      </div>
+    </header>
+
+    <div class="permit-form">
+      <div class="form-title">
+        <span class="eyebrow">Portfolio</span>
+        <h2>Add sites to monitor</h2>
+      </div>
+
+      <div class="grid">
+        <label>
+          Site name
+          <input type="text" id="site-name-input" placeholder="e.g. Site A - Downtown Lot">
+        </label>
+        <label>
+          Address or location
+          <input type="text" id="site-address-input" placeholder="e.g. Phoenix, AZ">
+        </label>
+        <label>
+          Work date
+          <input type="date" id="site-date-input" value="2024-07-15">
+        </label>
+      </div>
+      <button type="button" class="submit-btn" onclick="addSite()">Add site</button>
+
+      <div id="site-list" class="site-list"></div>
+
+      <button type="button" id="sweep-btn" class="submit-btn regenerate-btn" style="margin-top:16px; display:none;" onclick="runSweep()">
+        Sweep Portfolio
+      </button>
+      <div id="sweep-loading" class="whatif-loading hidden" style="margin-top:12px;">
+        <div class="spinner small"></div>
+        <span>Checking all sites...</span>
+      </div>
+    </div>
+
+    <div id="sweep-results" class="hidden"></div>
+  </div>
+
+<script>
+let sites = [];
+
+function renderSiteList() {
+  const listEl = document.getElementById("site-list");
+  const sweepBtn = document.getElementById("sweep-btn");
+
+  if (sites.length === 0) {
+    listEl.innerHTML = "";
+    sweepBtn.style.display = "none";
+    return;
+  }
+
+  listEl.innerHTML = sites.map((s, i) => `
+    <div class="log-row">
+      <span class="log-index">${i + 1}</span>
+      <span class="log-tool">${s.name}</span>
+      <span class="log-args">${s.address} &middot; ${s.work_date}</span>
+      <button type="button" class="tip-btn" style="padding:4px 10px; font-size:11px;" onclick="removeSite(${i})">Remove</button>
+    </div>
+  `).join("");
+
+  sweepBtn.style.display = "block";
+}
+
+async function addSite() {
+  const nameInput = document.getElementById("site-name-input");
+  const addressInput = document.getElementById("site-address-input");
+  const dateInput = document.getElementById("site-date-input");
+
+  const name = nameInput.value.trim();
+  const address = addressInput.value.trim();
+  const work_date = dateInput.value;
+
+  if (!name || !address || !work_date) {
+    alert("Please fill in site name, address, and date.");
+    return;
+  }
+
+  const geoResp = await fetch("/api/geocode", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ address }),
+  }).then(r => r.json());
+
+  if (geoResp.error) {
+    alert(geoResp.error);
+    return;
+  }
+
+  sites.push({
+    name, address, work_date,
+    latitude: geoResp.latitude, longitude: geoResp.longitude,
+  });
+
+  nameInput.value = "";
+  addressInput.value = "";
+  renderSiteList();
+}
+
+function removeSite(index) {
+  sites.splice(index, 1);
+  renderSiteList();
+}
+
+function verdictClass(verdictText) {
+  const t = verdictText.toUpperCase();
+  if (t.includes("ELEVATED")) return "unsafe";
+  if (t.includes("MONITOR")) return "moderate";
+  return "safe";
+}
+
+async function runSweep() {
+  if (sites.length === 0) return;
+
+  document.getElementById("sweep-btn").disabled = true;
+  document.getElementById("sweep-loading").classList.remove("hidden");
+
+  try {
+    const resp = await fetch("/api/portfolio-sweep", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sites }),
+    }).then(r => r.json());
+
+    document.getElementById("sweep-loading").classList.add("hidden");
+    document.getElementById("sweep-btn").disabled = false;
+
+    if (resp.error) {
+      alert(resp.error);
+      return;
+    }
+
+        const rankedRows = resp.sites.map((s, i) => {
+      if (s.error) {
+        return `
+          <tr>
+            <td>${i + 1}</td>
+            <td>${s.name}</td>
+            <td colspan="4" class="error-text">No data: ${s.error}</td>
+          </tr>`;
+      }
+      const elevated = s.exceedance_pct >= 20;
+      const monitor = s.exceedance_pct >= 5 && s.exceedance_pct < 20;
+      const verdict = elevated ? "ELEVATED" : monitor ? "MONITOR" : "SAFE";
+      const badgeClass = elevated ? "rank-badge-elevated" : monitor ? "rank-badge-monitor" : "rank-badge-safe";
+      return `
+        <tr>
+          <td class="rank-cell">${i + 1}</td>
+          <td><strong>${s.name}</strong><br><span class="site-date">${s.work_date}</span></td>
+          <td><span class="rank-badge ${badgeClass}">${verdict}</span></td>
+          <td>${s.peak_c ? s.peak_c.toFixed(1) + '&deg;C' : '-'}</td>
+          <td>${s.exceedance_hours != null ? s.exceedance_hours.toFixed(1) + 'h (' + s.exceedance_pct + '%)' : '-'}</td>
+          <td>${s.persistence_hours != null ? s.persistence_hours.toFixed(1) + 'h' : '-'}</td>
+        </tr>`;
+    }).join("");
+
+    document.getElementById("sweep-results").innerHTML = `
+      <section class="ticket">
+        <div class="ticket-header">
+          <span class="eyebrow">Today's Portfolio Check</span>
+          <h2>${sites.length} site${sites.length > 1 ? 's' : ''}</h2>
+        </div>
+        <div class="alert-callout">
+          ${resp.summary_html}
+        </div>
+        <div class="findings-section" style="padding-top:8px;">
+          <span class="eyebrow">Ranked by risk</span>
+          <table class="rank-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Site</th>
+                <th>Status</th>
+                <th>Peak</th>
+                <th>Exceedance</th>
+                <th>Persistence</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rankedRows}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    `;
+    document.getElementById("sweep-results").classList.remove("hidden");
+    document.getElementById("sweep-results").scrollIntoView({ behavior: "smooth" });
+  } catch (err) {
+    document.getElementById("sweep-loading").classList.add("hidden");
+    document.getElementById("sweep-btn").disabled = false;
+    alert("Something went wrong running the sweep. Please try again.");
+  }
+}
+</script>
+</body>
+</html>

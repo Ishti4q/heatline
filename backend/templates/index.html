@@ -17,6 +17,7 @@
         </div>
       </div>
       <div class="masthead-right">
+        <a href="/portfolio" target="_blank" class="badge" style="text-decoration:none; margin-right:8px;">Portfolio &rarr;</a>
         <span class="badge">OSHA-referenced</span>
       </div>
     </header>
@@ -154,11 +155,12 @@ function renderResult(data) {
       <div class="memo-section">
         <span class="eyebrow">Field memo &mdash; AI-generated</span>
         <div class="memo-body" id="memo-body">${data.ai_report_html}</div>
+        <a href="/api/export-pdf/${data.session_id}" class="pdf-link-small" target="_blank">Download PDF &darr;</a>
       </div>
 
       <div class="chat-section">
         <span class="eyebrow">Discuss with the agent</span>
-        <p class="whatif-hint">Push back, ask questions, or add constraints. When you're satisfied, regenerate the final report below.</p>
+        <p class="whatif-hint">Push back, ask questions, or just say things like "update the report" or "generate a pdf" &mdash; no separate buttons needed.</p>
         <div id="chat-thread" class="chat-thread"></div>
         <div class="whatif-input-row">
           <input type="text" id="whatif-input" placeholder="e.g. we only have 4 workers today and need to finish by 11am" onkeydown="if(event.key==='Enter'){submitWhatIf();}" />
@@ -167,17 +169,6 @@ function renderResult(data) {
         <div id="whatif-loading" class="whatif-loading hidden">
           <div class="spinner small"></div>
           <span>Agent is thinking...</span>
-        </div>
-      </div>
-
-      <div class="regenerate-section">
-        <button type="button" class="submit-btn regenerate-btn" onclick="regenerateReport()">
-          Regenerate Final Report
-        </button>
-        <p class="whatif-hint">Consolidates the whole conversation into one final, printable bulletin.</p>
-        <div id="regen-loading" class="whatif-loading hidden">
-          <div class="spinner small"></div>
-          <span>Synthesizing final report...</span>
         </div>
       </div>
 
@@ -251,56 +242,24 @@ async function submitWhatIf() {
 
     appendChatBubble("agent", resp.reply_html);
     appendToolLog(resp.tool_call_log || []);
+
+    if (resp.updated_report_html) {
+      const memoBody = document.getElementById("memo-body");
+      memoBody.innerHTML = resp.updated_report_html;
+      memoBody.classList.add("memo-flash");
+      setTimeout(() => memoBody.classList.remove("memo-flash"), 900);
+
+      const metaEl = document.querySelector(".ticket-meta");
+      if (metaEl) {
+        metaEl.innerHTML = `${resultData.work_date} &middot; ${resultData.resolved_location || ''} `
+          + `<span class="meta-updated-note">&middot; finalized after discussion \u2014 see field memo for current crew size and scope</span>`;
+      }
+      memoBody.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
   } catch (err) {
     loadingEl.classList.add("hidden");
     input.disabled = false;
     appendChatBubble("agent", `<p class="error-text">Something went wrong. Please try again.</p>`);
-  }
-}
-
-async function regenerateReport() {
-  if (!resultData) return;
-  const loadingEl = document.getElementById("regen-loading");
-  loadingEl.classList.remove("hidden");
-
-  try {
-    const resp = await fetch("/api/regenerate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        session_id: resultData.session_id,
-        latitude: resultData.latitude,
-        longitude: resultData.longitude,
-      }),
-    }).then(r => r.json());
-
-    loadingEl.classList.add("hidden");
-
-    if (resp.error) {
-      alert(resp.error);
-      return;
-    }
-
-    const memoBody = document.getElementById("memo-body");
-    memoBody.innerHTML = resp.ai_report_html;
-    memoBody.classList.add("memo-flash");
-    setTimeout(() => memoBody.classList.remove("memo-flash"), 900);
-    appendToolLog(resp.tool_call_log || []);
-
-    // The original crew size / work type in the header can go stale if the
-    // conversation changed them -- since we don't parse the AI's markdown to
-    // extract updated numbers, just point to the memo instead of showing a
-    // now-possibly-wrong figure.
-    const metaEl = document.querySelector(".ticket-meta");
-    if (metaEl) {
-      metaEl.innerHTML = `${resultData.work_date} &middot; ${resultData.resolved_location || ''} `
-        + `<span class="meta-updated-note">&middot; finalized after discussion \u2014 see field memo for current crew size and scope</span>`;
-    }
-
-    memoBody.scrollIntoView({ behavior: "smooth", block: "center" });
-  } catch (err) {
-    loadingEl.classList.add("hidden");
-    alert("Something went wrong regenerating the report. Please try again.");
   }
 }
 
